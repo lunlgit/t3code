@@ -237,7 +237,7 @@ import { ComposerErrorNotice } from "./ComposerErrorNotice";
 import { ManagedRuntimeModeNotice } from "./ManagedRuntimeModeNotice";
 import { FreshSessionNotice } from "./FreshSessionNotice";
 import { ComposerFeedback } from "./ComposerFeedback";
-import { mobileUsagePanelLayout } from "@t3tools/client-runtime/thread-usage";
+import { useUsagePanelLayout } from "./useUsagePanelLayout.fork";
 import { ThreadUsageCard, useThreadUsage } from "./ThreadUsage.fork";
 import { ComposerUsageLimits } from "./ComposerUsageLimits";
 import { PendingUserInputCard } from "./PendingUserInputCard";
@@ -1432,31 +1432,26 @@ function ThreadDetailBody(
   const usagePanelOpen =
     (threadUsage.request !== null || usageLimitsReport !== null) &&
     activeUserInputRequestId === null;
-  const [usageLimitsLayout, setUsageLimitsLayout] = useState({ overlay: 0, panel: 0 });
-  const handleComposerOverlayLayout = (event: LayoutChangeEvent) => {
+  const usagePanelRef = useAnimatedRef<Animated.View>();
+  const { layout: usagePanelLayout, measurePanel } = useUsagePanelLayout(
+    usagePanelOpen,
+    threadUsage.request,
+    composerOverlayRef,
+    usagePanelRef,
+    {
+      screenHeight: screenAreaHeight,
+      headerHeight: navigationHeaderHeight,
+      // Let the thread report expand again when the keyboard closes, especially in landscape.
+      keyboardHeight: threadUsage.request ? liveKeyboardHeight : reservedKeyboardHeight,
+      composerHeight: composerOverlapHeight,
+      gap: USAGE_LIMITS_PANEL_GAP,
+    },
+    Keyboard.dismiss,
+  );
+  const handleComposerOverlayLayout = () => {
     if (!questionInFlow) scheduleOnUI(measureComposerOverlay);
-    if (!usagePanelOpen) return;
-    const overlay = event.nativeEvent.layout.height;
-    setUsageLimitsLayout((current) =>
-      current.overlay === overlay ? current : { ...current, overlay },
-    );
+    measurePanel();
   };
-  const handleUsageLimitsLayout = (event: LayoutChangeEvent) => {
-    const panel = event.nativeEvent.layout.height;
-    setUsageLimitsLayout((current) => (current.panel === panel ? current : { ...current, panel }));
-  };
-  const overlayBesideUsageLimits =
-    usageLimitsLayout.overlay > 0
-      ? usageLimitsLayout.overlay - usageLimitsLayout.panel
-      : composerOverlapHeight;
-  const usagePanelLayout = mobileUsagePanelLayout({
-    screenHeight: screenAreaHeight,
-    headerHeight: navigationHeaderHeight,
-    // Let the thread report expand again when the keyboard closes, especially in landscape.
-    keyboardHeight: threadUsage.request ? liveKeyboardHeight : reservedKeyboardHeight,
-    composerHeight: overlayBesideUsageLimits,
-    gap: USAGE_LIMITS_PANEL_GAP,
-  });
   // A toggle animates the card; a new request starts expanded at once.
   const userInputMotion = !userInputToggled
     ? "fresh"
@@ -2234,7 +2229,8 @@ function ThreadDetailBody(
                               ? 0
                               : USAGE_LIMITS_PANEL_GAP,
                         }}
-                        onLayout={handleUsageLimitsLayout}
+                        ref={usagePanelRef}
+                        onLayout={measurePanel}
                         entering={FadeInDown.duration(220)}
                         exiting={FadeOut.duration(140)}
                       >
