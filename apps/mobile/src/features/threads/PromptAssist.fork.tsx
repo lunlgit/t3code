@@ -9,17 +9,33 @@ import { alert } from "../../components/ui/Dialog";
 import { tryCopyTextWithHaptic as copyText } from "../../lib/copyTextWithHaptic";
 import { useAtomValue } from "@effect/atom-react";
 import { useEffect, useState } from "react";
-import { type MobileAssistInput } from "@t3tools/client-runtime/mobile-prompt-assist";
+import type {
+  MobileAssistInput,
+  MobileAssistRef,
+} from "@t3tools/client-runtime/mobile-prompt-assist";
 import { chooseAsker, type QuestionAsker } from "@t3tools/client-runtime/prompt-helper";
-import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import * as Atom from "effect/reactivity/Atom";
+import { newTaskComposerDraftsAtom } from "../../state/use-composer-drafts";
 
 import { assist } from "../../state/mobilePromptAssist.fork";
 export { assist };
 export function usePromptQuestions(
-  ref: ScopedThreadRef,
+  ref: MobileAssistRef,
   main: boolean,
   projectId: MobileAssistInput["projectId"],
 ) {
+  const { environmentId, unsentKey } = ref;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- watch the saved draft in the registry only while the screen is unmounted
+  useEffect(() => {
+    if (!unsentKey) return;
+    const target = Atom.map(newTaskComposerDraftsAtom, (drafts) => {
+      const draft = drafts[unsentKey];
+      return draft && (draft.text.trim() !== "" || draft.attachments.length > 0)
+        ? draft.project
+        : undefined;
+    });
+    return assist.mountDraft(environmentId, unsentKey, target);
+  }, [environmentId, unsentKey]);
   const progress = useAtomValue(assist.progress(ref));
   const status = progress?.run.projectId === projectId ? progress : null;
   const helper = !!status?.question;

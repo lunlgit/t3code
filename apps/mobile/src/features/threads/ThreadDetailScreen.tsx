@@ -590,7 +590,11 @@ function ThreadDetailBody(
 ) {
   const gt = useGT();
   const messages = useMessages();
-  const promptRef = { environmentId: main.environmentId, threadId: main.selectedThread.id };
+  const promptRef = {
+    environmentId: main.environmentId,
+    threadId: main.selectedThread.id,
+    unsentKey: main.draftMode ? main.composerDraftKey : null,
+  };
   const question = usePromptQuestions(
     promptRef,
     main.activePendingUserInput !== null,
@@ -775,7 +779,7 @@ function ThreadDetailBody(
     AuthOrchestrationOperateScope,
   );
   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
-  const latestRun = props.selectedThread.latestRun;
+  const latestRun = main.selectedThread.latestRun;
   useFocusEffect(useCallback(() => reviewPrompt.threadShown(latestRun), [latestRun]));
   const anyRunStop = useAtomValue(
     props.selectedThreadDetailRef === null
@@ -2390,6 +2394,7 @@ function ThreadDetailBody(
                   ) : (
                     <>
                       <ThreadComposer
+                        promptRef={promptRef}
                         promptQuestionOpen={props.activePendingUserInput !== null}
                         isDraft={Boolean(props.draftMode)}
                         canOperateThread={props.canOperateThread}

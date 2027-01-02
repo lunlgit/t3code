@@ -686,10 +686,11 @@ export const Composer = memo(function Composer(props: {
   const editor = useRef<ComposerEditorHandle | null>(null);
   const pillRow = useRef<ViewRef | null>(null);
   const picks = useThreadPicks(props.threadRef);
-  const questions = usePromptQuestions(props.threadRef, !!props.run?.userInput, picks.projectId);
+  const composerKey = draftKeyOf(props.threadRef);
+  const promptRef = { ...props.threadRef, unsentKey: props.run === undefined ? composerKey : null };
+  const questions = usePromptQuestions(promptRef, !!props.run?.userInput, picks.projectId);
   const dictionary = useAtomValue(preferencesAtom, (p) => p.speechCustomWords);
   const activeQuestion = questions.selected?.request ?? props.run?.userInput;
-  const composerKey = draftKeyOf(props.threadRef);
   const queuedEdit = useQueuedRunEdit(props.run ? props.threadRef : null);
   // A queued message is edited in a draft of its own, so the thread's unsent one comes back after.
   const draftKey =
@@ -1375,7 +1376,7 @@ export const Composer = memo(function Composer(props: {
       const serverRemoved =
         appAtomRegistry.get(environmentPresentations.presentationAtom(environmentId)) === null;
       if (failure === null || serverRemoved) {
-        assist.sent(props.threadRef);
+        assist.sent(promptRef);
         discardAttachmentFiles(sending);
         // A kill before the delayed save would bring the sent message back as a draft.
         void flushComposerDrafts();
@@ -1400,7 +1401,7 @@ export const Composer = memo(function Composer(props: {
       });
       if (failure === undefined) return;
       if (failure === null) {
-        assist.sent(props.threadRef);
+        assist.sent(promptRef);
         release();
         return true;
       }
@@ -1537,7 +1538,7 @@ export const Composer = memo(function Composer(props: {
     ) {
       return;
     }
-    if (queuedEdit === null) assist.sending(props.threadRef, text);
+    if (queuedEdit === null) assist.sending(promptRef, text);
     sendInFlightRef.current = true;
     setSendInFlight(true);
     let handOffSucceeded = false;
@@ -1972,7 +1973,7 @@ export const Composer = memo(function Composer(props: {
       {queuedEdit === null ? (
         <PromptAssist
           input={{
-            ref: props.threadRef,
+            ref: promptRef,
             hasThread: props.run !== undefined,
             projectId: picks.projectId,
             runtimeMode: picks.runtimeMode,
@@ -1991,7 +1992,6 @@ export const Composer = memo(function Composer(props: {
             selection: () => {
               return selection.current;
             },
-            unsentKey: draftKey,
             draftAtoms: () => {
               return [
                 Atom.map(composerDraftsAtom, (drafts) => drafts[draftKey]),
@@ -2033,7 +2033,7 @@ export const Composer = memo(function Composer(props: {
           request={activeQuestion}
           promptHelper={!!questions.selected}
           canOperate={canOperate}
-          onStop={questions.selected ? () => assist.stop(props.threadRef) : onStop}
+          onStop={questions.selected ? () => assist.stop(promptRef) : onStop}
           composerShowsStop={!questions.selected && showStop}
         />
       ) : null}

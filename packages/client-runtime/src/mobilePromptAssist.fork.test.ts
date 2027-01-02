@@ -2,13 +2,14 @@ import {
   EnvironmentId,
   ProjectId,
   RuntimeRequestId,
-  type ThreadId,
+  ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import {
   ComposerContextId,
   type ReviewCommentContextRecord,
   type PreviewAnnotationContextRecord,
 } from "@t3tools/contracts/composerContext";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { PromptCleanupResult } from "@t3tools/contracts/promptAssist.fork";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
@@ -520,20 +521,106 @@ describe("prompt-helper on mobile", () => {
     expect(f.calls).toEqual([]);
   });
 
-  it("keeps a pending helper on navigation or cancellation and disposes only the discarded draft", async () => {
-    using f = fixture(empty);
-    await f.assist.start({ ...f.input, hasThread: false, unsentKey: "draft-a" }, "helper", mSource);
+  it("reopens the pending question on a new temporary thread and stops only its original helper", async () => {
+    using f = fixture({ ...empty, text: "Please" });
+    const first = { ...ref, unsentKey: "draft-a" };
+    const reopened = { ...first, threadId: ThreadId.make("reopened") };
+    const target = Atom.make<ScopedProjectRef | undefined>({
+      environmentId: ref.environmentId,
+      projectId: v2ThreadShell.projectId,
+    }).pipe(Atom.keepAlive);
+    const leave = f.assist.mountDraft(first.environmentId, first.unsentKey, target);
+    await f.assist.start({ ...f.input, ref: first, hasThread: false }, "helper", mSource);
     f.registry.set(f.requests, { userInputs: [{ requestId, responseCapability: "live" }] });
-    const helper = f.status()!.ref.threadId;
-    const unmount = f.registry.mount(f.assist.run(ref));
+    const status = f.registry.get(f.assist.progress(first))!;
+    leave();
+    const leavePrevious = f.assist.mountDraft(reopened.environmentId, reopened.unsentKey, target);
+    const close = f.assist.mountDraft(reopened.environmentId, reopened.unsentKey, target);
+    leavePrevious();
+    // A reopened composer can be edited back to empty while a question is active.
+    f.registry.set(target, undefined);
+    expect(f.registry.get(f.assist.progress(ref))).toBeNull();
+    expect(
+      f.registry.get(f.assist.progress({ ...ref, threadId: ThreadId.make(first.unsentKey) })),
+    ).toBeNull();
+    expect(f.registry.get(f.assist.progress(reopened))?.question?.requestId).toBe(requestId);
+    expect(f.registry.get(f.assist.progress({ ...first, unsentKey: "other" }))).toBeNull();
+    expect(
+      f.registry.get(
+        f.assist.progress({ ...reopened, environmentId: EnvironmentId.make("other") }),
+      ),
+    ).toBeNull();
+    await f.assist.start({ ...f.input, ref: reopened, hasThread: false }, "helper", mSource);
+    expect(f.calls.filter((c) => c.name === "create")).toHaveLength(1);
+    f.assist.stop(reopened);
+    close();
+    expect(f.registry.get(f.assist.run(first))).toBeUndefined();
+    expect(f.calls).toContainEqual({ name: "stop", input: { threadId: status.ref.threadId } });
+    await expect
+      .poll(() => f.calls)
+      .toContainEqual({ name: "delete", input: { threadId: status.ref.threadId } });
+  });
+  it("stops the helper on leaving an empty draft or losing its Unsent row while away", async () => {
+    const original = { environmentId: ref.environmentId, projectId: v2ThreadShell.projectId };
+    for (const [saved, moved] of [
+      [undefined, undefined],
+      [original, undefined],
+      [original, { ...original, environmentId: EnvironmentId.make("elsewhere") }],
+      [original, { ...original, projectId: ProjectId.make("another") }],
+    ] as const) {
+      using f = fixture(saved ? { ...empty, text: "Please" } : empty);
+      const draft = { ...ref, unsentKey: "draft-a" };
+      const target = Atom.make<ScopedProjectRef | undefined>(saved).pipe(Atom.keepAlive);
+      const leave = f.assist.mountDraft(ref.environmentId, draft.unsentKey, target);
+      await f.assist.start({ ...f.input, ref: draft, hasThread: false }, "helper", mSource);
+      const helper = f.registry.get(f.assist.progress(draft))!.ref.threadId;
+      leave();
+      if (saved) {
+        expect(f.registry.get(f.assist.run(draft))).toBeDefined();
+        f.registry.set(target, moved);
+      }
+      expect(f.registry.get(f.assist.run(draft))).toBeUndefined();
+      expect(f.calls).toContainEqual({ name: "stop", input: { threadId: helper } });
+      await expect
+        .poll(() => f.calls)
+        .toContainEqual({ name: "delete", input: { threadId: helper } });
+    }
+  });
+  it("retains an unsent helper through a failed handoff and stops it after a successful send", async () => {
+    using f = fixture({ ...empty, text: "Please" });
+    const draft = { ...ref, unsentKey: "draft-a" };
+    await f.assist.start({ ...f.input, ref: draft, hasThread: false }, "helper", mSource);
+    const helper = f.registry.get(f.assist.progress(draft))!.ref.threadId;
+    f.assist.sending(draft, f.input.read().text);
+    expect(f.registry.get(f.assist.run(draft))).toBeDefined();
+    f.assist.sent(draft);
+    expect(f.registry.get(f.assist.run(draft))).toBeUndefined();
+    expect(f.calls).toContainEqual({ name: "stop", input: { threadId: helper } });
+    await expect
+      .poll(() => f.calls)
+      .toContainEqual({ name: "delete", input: { threadId: helper } });
+  });
+  it("keeps a pending helper on navigation or cancellation and disposes only the discarded draft", async () => {
+    using f = fixture({ ...empty, text: "Please" });
+    const draft = { ...ref, unsentKey: "draft-a" };
+    const target = Atom.make({
+      environmentId: ref.environmentId,
+      projectId: v2ThreadShell.projectId,
+    });
+    const leave = f.assist.mountDraft(ref.environmentId, draft.unsentKey, target);
+    await f.assist.start({ ...f.input, ref: draft, hasThread: false }, "helper", mSource);
+    f.registry.set(f.requests, { userInputs: [{ requestId, responseCapability: "live" }] });
+    const helper = f.registry.get(f.assist.progress(draft))!.ref.threadId;
+    const unmount = f.registry.mount(f.assist.run(draft));
     unmount();
-    const task = { environmentId: ref.environmentId, draftKey: "draft-a" };
+    leave();
+    const task = { environmentId: ref.environmentId, draftKey: draft.unsentKey };
     f.assist.onDraftDiscardDecision(task, false);
     f.assist.onDraftDiscardDecision({ ...task, draftKey: "draft-b" }, true);
-    expect(f.status()?.question?.requestId).toBe(requestId);
+    expect(f.registry.get(f.assist.progress(draft))?.question?.requestId).toBe(requestId);
     expect(f.calls.some((c) => c.name === "stop" || c.name === "delete")).toBe(false);
     f.assist.onDraftDiscardDecision(task, true);
-    expect(f.run()).toBeUndefined();
+    expect(f.registry.get(f.assist.run(draft))).toBeUndefined();
     expect(f.calls).toContainEqual({ name: "stop", input: { threadId: helper } });
     await expect
       .poll(() => f.calls)

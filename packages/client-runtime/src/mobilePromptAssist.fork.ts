@@ -5,7 +5,7 @@ import {
   COMPOSER_CONTEXT_PREVIEW_COMMENT_MAX_CHARS,
   COMPOSER_CONTEXT_REVIEW_TEXT_MAX_CHARS,
 } from "@t3tools/contracts/composerContext";
-import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ScopedProjectRef, ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   PROMPT_CLEANUP_MAX_CHARS,
@@ -201,15 +201,22 @@ type Run = { readonly projectId: ProjectId | null } & (
     }
 );
 
+// NewTaskDraftScreen creates a temporary thread ID per mount. Keep the real
+// ref for server commands, but scope local state to the saved draft instead.
+export type MobileAssistRef = ScopedThreadRef & { readonly unsentKey?: string | null };
+const draftOwner = (environmentId: ScopedThreadRef["environmentId"], key: string) =>
+  JSON.stringify([environmentId, key]);
+const assistKey = (ref: MobileAssistRef) =>
+  ref.unsentKey ? draftOwner(ref.environmentId, ref.unsentKey) : threadKey(ref);
+
 export interface MobileAssistInput {
-  readonly ref: ScopedThreadRef;
+  readonly ref: MobileAssistRef;
   readonly projectId: ProjectId | null;
   readonly modelSelection: ModelSelection | null;
   readonly runtimeMode: RuntimeMode;
   readonly hasThread: boolean;
   readonly branch?: string | null;
   readonly worktreePath?: string | null;
-  readonly unsentKey?: string;
   readonly flush?: () => Promise<boolean>;
   /** Per-draft subscriptions catch edits even when the store returns to the same empty value. */
   readonly draftAtoms: () => ReadonlyArray<Atom.Atom<unknown>>;
@@ -242,9 +249,46 @@ export function createMobilePromptAssist(
 ) {
   // A run outlives its composer, including a switch to another thread.
   const runs = Atom.make<ReadonlyMap<string, Run>>(new Map()).pipe(Atom.keepAlive);
-  // A new chat's temporary thread ID can change when its screen is reopened.
-  // Match a confirmed discard using the persisted draft key and the environment.
-  const unsent = new Map<string, { draftKey: string; ref: ScopedThreadRef }>();
+  // Only a draft that still has an Unsent row can be reopened. Watch that
+  // condition while away, including project moves made from another screen.
+  const mounted = new Map<string, number>();
+  const parked = new Map<string, () => void>();
+  function unpark(key: string) {
+    parked.get(key)?.();
+    parked.delete(key);
+  }
+  function mountDraft(
+    environmentId: ScopedThreadRef["environmentId"],
+    draftKey: string,
+    target: Atom.Atom<ScopedProjectRef | undefined>,
+  ) {
+    const key = draftOwner(environmentId, draftKey);
+    unpark(key);
+    mounted.set(key, (mounted.get(key) ?? 0) + 1);
+    return () => {
+      // During a navigation transition, the replacement may already be open.
+      const count = mounted.get(key) ?? 0;
+      if (count > 1) {
+        mounted.set(key, count - 1);
+        return;
+      }
+      mounted.delete(key);
+      const run = current(key);
+      if (!run) return;
+      const { projectId } = run;
+      const canReopen = Atom.map(
+        target,
+        (saved) => saved?.environmentId === environmentId && saved.projectId === projectId,
+      );
+      if (!registry.get(canReopen)) return stopKey(key);
+      parked.set(
+        key,
+        registry.subscribe(canReopen, (available) => {
+          if (!available) stopKey(key);
+        }),
+      );
+    };
+  }
   const current = (key: string) => registry.get(runs).get(key);
   // A draft may return to the same empty value after an edit, an attachment
   // removal or a send. Stop observing on the first mutation or terminal state.
@@ -256,9 +300,6 @@ export function createMobilePromptAssist(
   };
   function watch(key: string, input: MobileAssistInput) {
     changed(key);
-    if (!input.hasThread && input.unsentKey) {
-      unsent.set(key, { draftKey: input.unsentKey, ref: input.ref });
-    }
     watching.set(
       key,
       input.draftAtoms().map((source) => registry.subscribe(source, () => changed(key))),
@@ -270,21 +311,21 @@ export function createMobilePromptAssist(
     if (run) next.set(key, run);
     else {
       next.delete(key);
-      unsent.delete(key);
+      unpark(key);
     }
     registry.set(runs, next);
   };
   const unchanged = (key: string, a: MobileDraft, before: MobileDraft) =>
     watching.has(key) && a.revision === before.revision && sameDraft(a, before);
-  function sending(ref: ScopedThreadRef, text: string) {
+  function sending(ref: MobileAssistRef, text: string) {
     if (isLocalReport(text)) return;
-    const key = threadKey(ref);
+    const key = assistKey(ref);
     changed(key);
     // Keep Undo through a cancelled account confirmation or failed upload.
     // The composer clears applied results only on a successful handoff.
   }
-  function sent(ref: ScopedThreadRef) {
-    if (current(threadKey(ref))?.phase === "applied") stop(ref);
+  function sent(ref: MobileAssistRef) {
+    if (ref.unsentKey || current(assistKey(ref))?.phase === "applied") stop(ref);
   }
   function onDraftDiscardDecision(
     {
@@ -293,10 +334,7 @@ export function createMobilePromptAssist(
     }: { readonly environmentId: ScopedThreadRef["environmentId"]; readonly draftKey: string },
     confirmed: boolean,
   ) {
-    if (!confirmed) return;
-    for (const item of unsent.values()) {
-      if (item.ref.environmentId === environmentId && item.draftKey === draftKey) stop(item.ref);
-    }
+    if (confirmed) stopKey(draftOwner(environmentId, draftKey));
   }
   const state = Atom.family((key: string) => Atom.map(runs, (map) => map.get(key)));
   const progress = Atom.family((key: string) =>
@@ -337,17 +375,20 @@ export function createMobilePromptAssist(
         input: { threadId: helper.ref.threadId },
       });
   };
-  function stop(ref: ScopedThreadRef) {
-    const key = threadKey(ref);
+  function stop(ref: MobileAssistRef) {
+    stopKey(assistKey(ref));
+  }
+  function stopKey(key: string) {
     const run = current(key);
+    if (!run) return;
     write(key, null);
-    if (run?.phase === "cleanup") run.abort.abort();
-    if (run?.phase === "helper")
+    if (run.phase === "cleanup") run.abort.abort();
+    if (run.phase === "helper")
       void runAtomCommand(registry, commands.interruptTurn, {
-        environmentId: ref.environmentId,
+        environmentId: run.helper.ref.environmentId,
         input: { threadId: run.helper.ref.threadId },
       }).then(() => discard(run.helper));
-    else if (run && "helper" in run && run.helper) discard(run.helper);
+    else if ("helper" in run && run.helper) discard(run.helper);
   }
   const fail = (key: string, run: Run, message: string) => {
     if (current(key) !== run) return;
@@ -406,7 +447,7 @@ export function createMobilePromptAssist(
     };
   }
   async function start(input: MobileAssistInput, action: "cleanup" | "helper", m: Resolve) {
-    const key = threadKey(input.ref);
+    const key = assistKey(input.ref);
     const old = current(key);
     // Native autocorrection can still be ahead of the JS store on the initiating tap.
     // Do not capture text or a selection until the same page acknowledges its edit.
@@ -540,7 +581,7 @@ export function createMobilePromptAssist(
     );
   }
   function settle(input: MobileAssistInput, m: Resolve) {
-    const key = threadKey(input.ref);
+    const key = assistKey(input.ref);
     const run = current(key);
     if (!run) return;
     if (run.projectId !== input.projectId) return stop(input.ref);
@@ -591,7 +632,7 @@ export function createMobilePromptAssist(
     run: Run,
     action: "replace" | "undo" | "suggest" | "dismiss",
   ) {
-    const key = threadKey(input.ref);
+    const key = assistKey(input.ref);
     if (current(key) !== run || run.projectId !== input.projectId) return;
     if (action === "dismiss") {
       if (run.phase === "applied" && run.helper) write(key, { ...run, dismissed: true });
@@ -629,7 +670,7 @@ export function createMobilePromptAssist(
     copy: (text: string) => void,
     show: (title: string, message: string) => void,
   ) {
-    const key = threadKey(input.ref);
+    const key = assistKey(input.ref);
     type Command = "composer.cleanUp" | "composer.helpMeWrite";
     const actions: Array<{ label: string; onPress: () => void; command?: Command }> = [];
     const lines: string[] = [];
@@ -711,8 +752,9 @@ export function createMobilePromptAssist(
   }
   return {
     presentation,
-    run: (ref: ScopedThreadRef) => state(threadKey(ref)),
-    progress: (ref: ScopedThreadRef) => progress(threadKey(ref)),
+    run: (ref: MobileAssistRef) => state(assistKey(ref)),
+    progress: (ref: MobileAssistRef) => progress(assistKey(ref)),
+    mountDraft,
     start,
     sending,
     sent,

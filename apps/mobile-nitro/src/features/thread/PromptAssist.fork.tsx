@@ -7,17 +7,30 @@ import { useMessages } from "../../i18n/messages.ts";
 import { alert, copyText } from "../../ui/uikit.ts";
 import { useAtomValue } from "@effect/atom-react";
 import { useEffect, useState } from "react";
-import { type MobileAssistInput } from "@t3tools/client-runtime/mobile-prompt-assist";
+import type {
+  MobileAssistInput,
+  MobileAssistRef,
+} from "@t3tools/client-runtime/mobile-prompt-assist";
 import { chooseAsker, type QuestionAsker } from "@t3tools/client-runtime/prompt-helper";
-import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import * as Atom from "effect/reactivity/Atom";
+import { pendingTasksAtom } from "../../state/newChat.ts";
 
 import { assist } from "../../state/mobilePromptAssist.fork.ts";
 export { assist };
 export function usePromptQuestions(
-  ref: ScopedThreadRef,
+  ref: MobileAssistRef,
   main: boolean,
   projectId: MobileAssistInput["projectId"],
 ) {
+  const { environmentId, unsentKey } = ref;
+  useEffect(() => {
+    if (!unsentKey) return;
+    // No active key here: the list normally excludes the draft alongside it.
+    const target = Atom.map(pendingTasksAtom(undefined), (tasks) =>
+      tasks.find((task) => "draft" in task && task.draftKey === unsentKey),
+    );
+    return assist.mountDraft(environmentId, unsentKey, target);
+  }, [environmentId, unsentKey]);
   const progress = useAtomValue(assist.progress(ref));
   const status = progress?.run.projectId === projectId ? progress : null;
   const helper = !!status?.question;

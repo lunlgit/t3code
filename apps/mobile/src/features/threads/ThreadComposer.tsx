@@ -1,3 +1,4 @@
+import type { MobileAssistRef } from "@t3tools/client-runtime/mobile-prompt-assist";
 import type { MobilePromptSuggestion } from "@t3tools/client-runtime/requested-prompt-suggestion";
 import { useRequestedPromptSuggestion } from "./useRequestedPromptSuggestion.fork";
 import { leadingBoundary } from "@t3tools/client-runtime/composer-editor/inline-context-references";
@@ -178,6 +179,7 @@ const NO_MACHINES: ReadonlyArray<ComposerEnvironmentCandidate> = [];
 
 export interface ThreadComposerProps {
   readonly isDraft?: boolean;
+  readonly promptRef: MobileAssistRef;
   readonly promptQuestionOpen: boolean;
   readonly canOperateThread: boolean;
   readonly placeholder: string;
@@ -898,11 +900,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     };
     // The in-flight guard holds results while native input flushes. Classify
     // the actual command here, since the last render can still show older text.
-    if (queuedEdit === null)
-      assist.sending(
-        { environmentId: props.environmentId, threadId: props.selectedThread.id },
-        draftAtSend.text,
-      );
+    if (queuedEdit === null) assist.sending(props.promptRef, draftAtSend.text);
     const sent = await settlePromise(() => onSendMessage(followUp, stillSendable));
     inFlightThreadIdsRef.current.delete(threadKey);
     if (AsyncResult.isFailure(sent)) {
@@ -910,8 +908,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       return;
     }
     if (sent.value === null) return;
-    if (queuedEdit === null)
-      assist.sent({ environmentId: props.environmentId, threadId: props.selectedThread.id });
+    if (queuedEdit === null) assist.sent(props.promptRef);
     if (isSkillReloadCommand(draftAtSend.text) && props.projectCwd) {
       void refreshProviders({
         environmentId: props.environmentId,
@@ -1164,7 +1161,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         {queuedEdit === null && !props.hidden ? (
           <PromptAssist
             input={{
-              ref: { environmentId: props.environmentId, threadId: props.selectedThread.id },
+              ref: props.promptRef,
               hasThread: !props.isDraft,
               projectId: props.selectedThread.projectId,
               branch: props.selectedThread.branch,
@@ -1192,7 +1189,6 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
               selection: () => {
                 return captureComposerDraftInsertion(composerDraftKey);
               },
-              unsentKey: composerDraftKey,
               flush: async () => {
                 const generation = readResetGeneration();
                 const stillOnSourcePage = watchShownPage();
